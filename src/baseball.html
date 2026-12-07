@@ -1387,6 +1387,7 @@ function step(){
   }
 
   if(G.pf<SP.n) G.pf++;
+  if(G.fb) G.fb.age++;
   if(!G.released && G.pf>=RELEASE_FRAME){
     G.released=true;
     if(mode==='arcade'){ ARC.balls_pitched++; ARC.balls_left--; } else M.ballsPitched++;
@@ -1402,8 +1403,13 @@ function step(){
   if(G.released && !G.result){
     G.b++;
     const r=REC[G.b];
-    if(G.hitting && r.S.shy>SK.hitArea.top && r.S.shy<SK.hitArea.bot){
+    const inArea=r.S.shy>SK.hitArea.top && r.S.shy<SK.hitArea.bot;
+    // why a swing missed, judged on the ball's last frame in the hit area: the bat hadn't
+    // reached the hitting frames yet (late), or had already gone through them (early)
+    if(inArea && !G.hitting) G.missWhy = !G.swing || (G.tf && G.tf<testerInfo().on) ? 'late' : 'early';
+    if(G.hitting && inArea){
       G.result={kind:'HIT', q:G.q, power:G.power};
+      contactFeel();
       stats.pitches++; stats.hits++;
       G.hitYet='yes';
       if(mode!=='arcade') M.lastBatsmanOnStrike=G.batsmanOnStrike;
@@ -1440,6 +1446,7 @@ function step(){
 function arcadePitchPassed(){
   stats.pitches++;
   G.result={kind: G.swing ? 'STRIKE_SWINGING' : 'STRIKE_LOOKING'};
+  if(G.swing) missFeel();
   ARC.strikes++;
   btnNext.gotoAndStop(2);
   logContact(G.result.kind);
@@ -1452,6 +1459,57 @@ function hitSounds(q){
     : {poor:['crowd_smallClap'], mediumPoor:['crowd_smallCheer'], medium:['crowd_smallCheer','crowd_smallClap'], good:['crowd_bigClap']};
   SFX.play({poor:'batHit_poorly', mediumPoor:'batHit_mediumPoor', medium:'batHit_medium', good:'batHit_good'}[q]);
   for(const c of crowd[q]) SFX.play(c);
+}
+
+/* ===== Hit feel: hit-stop, screen shake and a swing call-out (not in the original) =====
+   On contact the whole simulation holds for a few frames and the canvas shakes, both
+   bigger for better contact. A short label then says how the swing went: its quality
+   (from the hitTester frame the bat was on), whether it was early or late, and whether
+   the aim was off the marker. A swinging miss says whether it was too early or too late. */
+const FX={ stop:0, shakeAmp:0, shakeT0:0, shakeMs:0 };
+const FB_FRAMES=54;                              // label on screen ~0.9 s
+function testerInfo(){                           // the level's hitting-on frame + sweet-spot frames
+  if(SK._ti) return SK._ti;
+  const fr=Object.entries(SK.tester.frames).map(([k,s])=>[+k,s]);
+  const sweet=fr.filter(([,s])=>s.power===14).map(([k])=>k);
+  return SK._ti={ on:fr.find(([,s])=>s.hitting===true)[0], sweetMin:Math.min(...sweet), sweetMax:Math.max(...sweet) };
+}
+function shake(px,ms){ FX.shakeAmp=px; FX.shakeMs=ms; FX.shakeT0=performance.now(); }
+function contactFeel(){
+  const ti=testerInfo(), c=G.contact;
+  const sweet=G.tf>=ti.sweetMin && G.tf<=ti.sweetMax;
+  const offCenter=Math.hypot(c.v,c.h*0.4)>12;      // launchNumbers: ~0.9 of full exit speed or less
+  const when=sweet ? '' : G.tf<ti.sweetMin ? 'LATE' : 'EARLY';
+  let main, color, stop, amp;
+  if(sweet && !offCenter){ main='PERFECT!'; color='#ffd35a'; stop=6; amp=7; }
+  else if(G.q==='good'){   main='GREAT';    color='#9cf27a'; stop=4; amp=5; }
+  else if(G.q==='medium'){ main='GOOD';     color='#ffffff'; stop=3; amp=3.5; }
+  else if(G.q==='mediumPoor'){ main='OK';   color='#d6dde6'; stop=2; amp=2.5; }
+  else {                   main='WEAK';     color='#b4bcc6'; stop=2; amp=2; }
+  G.fb={ main, sub:[when, offCenter && 'OFF CENTER'].filter(Boolean).join(' · '), color, age:0 };
+  FX.stop=stop; shake(amp, 120+amp*25);
+}
+function missFeel(){
+  G.fb={ main:'MISS', sub:G.missWhy==='early' ? 'TOO EARLY' : G.missWhy==='late' ? 'TOO LATE' : '',
+         color:'#ff8a7a', age:0 };
+}
+function applyShake(now){
+  const t=(now-FX.shakeT0)/FX.shakeMs;
+  if(FX.shakeAmp && t<1){
+    const a=FX.shakeAmp*(1-t)**2;
+    cv.style.translate=`${((Math.random()*2-1)*a).toFixed(1)}px ${((Math.random()*2-1)*a).toFixed(1)}px`;
+  } else if(FX.shakeAmp){ FX.shakeAmp=0; cv.style.translate=''; }
+}
+function drawSwingFeedback(){
+  const fb=G && G.fb;
+  if(!fb || fb.age>=FB_FRAMES) return;            // stays up if the view cuts to the field
+  const pop=Math.max(0,1-fb.age/6), fade=Math.min(1,(FB_FRAMES-fb.age)/12);
+  const x=W/2, y=46-Math.min(fb.age,20)*0.3;      // in the sky above the scoreboard's count
+  ctx.save(); ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=fade; ctx.textAlign='center';
+  ctx.translate(x,y); ctx.scale(1+0.35*pop,1+0.35*pop);
+  ctx.font='bold 30px Arial, sans-serif'; outlined(fb.main,0,0,fb.color);
+  if(fb.sub){ ctx.font='bold 14px Arial, sans-serif'; outlined(fb.sub,0,22,'#ffffff'); }
+  ctx.restore();
 }
 
 // The pitch went by without contact (ballPitch onEnterFrame, b == i)
@@ -1470,6 +1528,7 @@ function pitchPassed(){
     }
   } else {
     G.result={kind: G.swing ? 'STRIKE_SWINGING' : 'STRIKE_LOOKING'};
+    if(G.swing) missFeel();
     M.wasTheLastBallHit='no';
     M.strikes++;
     scoreboard.gotoAndPlay('strike');
@@ -2728,7 +2787,7 @@ function drawHUD(){
     }
     return;
   }
-  // nothing is drawn over the game itself: everything on screen is the original's
+  // the only thing drawn over the game itself is the swing call-out (drawSwingFeedback)
 }
 
 // Fixed 60 Hz simulation: every timing rule here is counted in SWF frames.
@@ -2738,7 +2797,7 @@ function loop(now){
   acc+=Math.min(0.25,(now-last)/1000); last=now;
   if(ready>=need){
     if(!started){ started=true; showIntro(); }
-    while(acc>=1/FPS){ step(); acc-=1/FPS; }
+    while(acc>=1/FPS){ if(FX.stop>0) FX.stop--; else step(); acc-=1/FPS; }   // FX.stop: hit-stop
   } else acc=0;
   ctx.setTransform(1,0,0,1,0,0);
   ctx.clearRect(0,0,W,H);
@@ -2781,6 +2840,8 @@ function loop(now){
     drawStageClip(lightFlare,STAGE_OBJ.lightFlare);
     ctx.setTransform(1,0,0,1,0,0);
   }
+  if(started && !(intro||instr||menu||matchEnd||finish)) drawSwingFeedback();
+  applyShake(now);
   drawHUD();
   placeNameInput();
   requestAnimationFrame(loop);
